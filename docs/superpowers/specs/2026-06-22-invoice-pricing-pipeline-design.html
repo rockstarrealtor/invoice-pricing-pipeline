@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Invoice → Excel Pricing Pipeline — Design</title>
+<style>
+  :root {
+    --bg: #f6f7f9;
+    --card: #ffffff;
+    --ink: #1c2330;
+    --muted: #5b6675;
+    --accent: #2f6f4f;
+    --accent-soft: #e7f1ea;
+    --border: #e2e6ec;
+    --code-bg: #1d232e;
+    --code-ink: #e6e9ee;
+    --ok: #2f8f5b;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font: 16px/1.65 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  }
+  .wrap { max-width: 880px; margin: 0 auto; padding: 48px 24px 96px; }
+  header.doc {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 32px 36px;
+    margin-bottom: 28px;
+    box-shadow: 0 1px 2px rgba(20,30,50,.04);
+  }
+  header.doc h1 { margin: 0 0 14px; font-size: 30px; letter-spacing: -.02em; line-height: 1.2; }
+  .meta { display: flex; flex-wrap: wrap; gap: 8px; }
+  .chip {
+    font-size: 12.5px; font-weight: 600; color: var(--muted);
+    background: var(--bg); border: 1px solid var(--border);
+    border-radius: 999px; padding: 4px 12px;
+  }
+  .chip.status { color: var(--accent); background: var(--accent-soft); border-color: #cfe4d8; }
+  section {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 26px 36px 30px;
+    margin-bottom: 18px;
+    box-shadow: 0 1px 2px rgba(20,30,50,.04);
+  }
+  h2 {
+    font-size: 13px; text-transform: uppercase; letter-spacing: .08em;
+    color: var(--accent); margin: 0 0 4px;
+  }
+  h2 .num { color: var(--muted); margin-right: 8px; }
+  section > h2 + .title { font-size: 22px; font-weight: 700; margin: 0 0 16px; letter-spacing: -.01em; }
+  h3 { font-size: 16px; margin: 22px 0 8px; }
+  p { margin: 10px 0; }
+  .muted { color: var(--muted); }
+  ul, ol { margin: 10px 0; padding-left: 22px; }
+  li { margin: 5px 0; }
+  strong { font-weight: 650; }
+  code {
+    font-family: "SF Mono", ui-monospace, "Cascadia Code", Menlo, Consolas, monospace;
+    font-size: 13.5px; background: #eef1f5; padding: 1.5px 6px; border-radius: 5px; color: #29405c;
+  }
+  pre {
+    background: var(--code-bg); color: var(--code-ink);
+    padding: 18px 20px; border-radius: 10px; overflow-x: auto;
+    font-family: "SF Mono", ui-monospace, "Cascadia Code", Menlo, Consolas, monospace;
+    font-size: 13px; line-height: 1.6; margin: 14px 0;
+  }
+  pre code { background: none; color: inherit; padding: 0; font-size: inherit; }
+  table { border-collapse: collapse; width: 100%; margin: 16px 0; font-size: 14px; }
+  th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--border); }
+  th { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+  tbody tr:last-child td { border-bottom: none; }
+  td.ok { color: var(--ok); font-weight: 650; }
+  .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 28px; }
+  @media (max-width: 620px) { .cols { grid-template-columns: 1fr; } .wrap { padding: 28px 14px 64px; } section, header.doc { padding-left: 22px; padding-right: 22px; } }
+  .lead { font-size: 17px; color: #2c3645; }
+  .tag-ng { color: #9a3b3b; font-weight: 600; }
+  .tag-g { color: var(--accent); font-weight: 600; }
+  footer { text-align: center; color: var(--muted); font-size: 13px; margin-top: 26px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header class="doc">
+    <h1>Invoice → Excel Pricing Pipeline</h1>
+    <div class="meta">
+      <span class="chip">Design Spec</span>
+      <span class="chip status">Status: Draft for review</span>
+      <span class="chip">2026-06-22</span>
+      <span class="chip">/Users/yogi/code/automations/javier</span>
+    </div>
+  </header>
+
+  <section>
+    <h2><span class="num">01</span>Overview</h2>
+    <div class="title">What this builds</div>
+    <p class="lead">A pipeline that fills the unit prices on an SMS invoice sheet (<code>.xlsx</code>) by reading the cost basis from a folder of heterogeneous vendor source invoices, applying a fixed pricing formula with an 8% markup, and managing the accounting around it.</p>
+    <p>It handles incremental accumulation, the $2k / $5k thresholds, a per-unit ledger, and move-to-processed so invoices are never double-counted.</p>
+    <p>Vendors change frequently and have no standard layout, so <strong>reading the invoices is done by an LLM (Claude API) and all arithmetic is done by deterministic Python</strong>. The LLM only extracts structured fields; it never computes prices.</p>
+  </section>
+
+  <section>
+    <h2><span class="num">02</span>Goals / Non-goals</h2>
+    <div class="title">Scope</div>
+    <h3>Goals</h3>
+    <ul>
+      <li>For each item row on the SMS sheet, compute the correct <strong>Unit Price</strong> and set <strong>Ext Price = Unit Price × Quantity</strong>.</li>
+      <li>Be robust to new / unseen vendor layouts (LLM extraction, not hardcoded parsers).</li>
+      <li>Never produce a silently-wrong price: low-confidence matches are flagged <code>NEEDS REVIEW</code> with candidate guesses, price left blank.</li>
+      <li>Track source-invoice units so each invoice is consumed exactly once and moved to <code>/processed</code> only when fully accounted for.</li>
+      <li>Apply business rules: hold sheets ≤ $2k, split sheets &gt; $5k.</li>
+    </ul>
+    <h3>Non-goals</h3>
+    <ul>
+      <li>No OCR build-out in v1 (scanned PDFs are flagged; vision fallback is a later increment). PNG snapshots and MSG emails in the current folder are redundant copies of PDF data, so v1 reads PDFs only.</li>
+      <li>No automatic sending — the pipeline marks <code>READY TO SEND</code>; a human sends.</li>
+      <li>No currency rate lookup service — non-USD invoices prompt the user for a rate.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2><span class="num">03</span>Inputs &amp; Outputs</h2>
+    <div class="title">Data in, data out</div>
+    <h3>Inputs</h3>
+    <ul>
+      <li>An SMS sheet <code>.xlsx</code> listing item rows: <code>Quantity</code>, <code>Part No.</code>, <code>Description</code> (prices blank). The authoritative list of <em>what</em> to bill and <em>how many</em>.</li>
+      <li>A folder of source invoices (PDFs) providing the cost basis.</li>
+    </ul>
+    <h3>Outputs</h3>
+    <ul>
+      <li>The SMS sheet with <code>Unit Price</code> and <code>Ext PRICE</code> filled, plus added columns: <code>Status</code>, <code>Source File</code>, <code>Match Method</code>, <code>Notes/Review</code>.</li>
+      <li>Fully-consumed source invoices moved to <code>/processed</code>.</li>
+      <li>Updated state files (<code>ledger.json</code>, <code>pending.json</code>).</li>
+      <li>If the sheet exceeds $5k, two output sheets (split into halves).</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2><span class="num">04</span>The Pricing Formula</h2>
+    <div class="title">Validated against the existing SMS-0938 sheet</div>
+<pre><code>extra_charges = shipping + tax + other_fees − discounts          # per invoice
+per_unit_cost = base_unit_price + extra_charges / total_qty_units # total_qty = sum of unit quantities on that invoice
+unit_price    = per_unit_cost × 1.08                              # 8% markup
+ext_price     = unit_price × sheet_quantity</code></pre>
+    <ul>
+      <li><strong>Divisor</strong> is the total quantity of <em>units</em> on the invoice (e.g. Electricbargin, 1 line of qty 10 → divide charges by 10).</li>
+      <li><strong>Pack size</strong>: when a line is sold as an N-pack (e.g. "10PCS …"), one invoice unit = N pieces. If the sheet tracks pieces, the per-piece divisor is <code>invoice_qty × pack_size</code>.</li>
+      <li><strong>Pooling</strong>: one SMS item may be supplied by multiple invoices (ball valve: invoice A 10 packs + invoice B 4 packs = 140 pieces). Pool cost + charges, divide by total pieces.</li>
+    </ul>
+    <p class="muted">Each row below reproduces the current sheet exactly:</p>
+    <table>
+      <thead><tr><th>Item</th><th>Source</th><th>base</th><th>+ charges/qty</th><th>×1.08</th><th>sheet</th></tr></thead>
+      <tbody>
+        <tr><td>METALUX-LHBS</td><td>Electricbargin</td><td>85.75</td><td>+(68.39+24.93)/10</td><td>102.69</td><td class="ok">102.69 ✓</td></tr>
+        <tr><td>Multifan T4E45</td><td>Vostermans</td><td>562.84</td><td>+86.00/1</td><td>700.75</td><td class="ok">700.75 ✓</td></tr>
+        <tr><td>boquillas</td><td>Amazon order-doc</td><td>6.88</td><td>+4.00/2</td><td>9.59</td><td class="ok">9.59 ✓</td></tr>
+        <tr><td>XS508B1NAL2</td><td>eBay</td><td>39.00</td><td>+16.26/1</td><td>59.68</td><td class="ok">59.68 ✓</td></tr>
+        <tr><td>Wera 150102</td><td>Amazon Order Details</td><td>122.87</td><td>+19.04/2</td><td>142.98</td><td class="ok">142.98 ✓</td></tr>
+        <tr><td>GB008 Glarks</td><td>Amazon_Glarks</td><td>13.99</td><td>+0</td><td>15.11</td><td class="ok">15.11 ✓</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section>
+    <h2><span class="num">05</span>Modules</h2>
+    <div class="title">One job each, independently testable</div>
+    <ol>
+      <li><strong>ingest</strong> — scan the invoice folder; extract text per PDF (PyMuPDF). Classify each file: <code>text</code> or <code>needs_vision</code> (scanned / empty text → flagged, not processed in v1).</li>
+      <li><strong>extract</strong> <em>(only LLM step)</em> — per source doc, one Claude call (Sonnet 4.6) constrained by a strict JSON schema returning <code>{vendor, currency, line_items:[{part_no, description, qty, unit_price, line_total, pack_size}], charges:{shipping, tax, other, discount}, invoice_total}</code>. Reads only; no arithmetic. Schema validation + model retry guarantees shape.</li>
+      <li><strong>currency</strong> — if <code>currency != "USD"</code>, pause and prompt for the exchange rate, convert all monetary fields to USD, record the rate.</li>
+      <li><strong>match</strong> — for each SMS row: normalized <strong>Part No</strong> (exact, then contains) → fallback fuzzy <strong>Description</strong> (rapidfuzz). Below threshold → <code>NEEDS REVIEW</code> + top-N candidates; price blank.</li>
+      <li><strong>price</strong> <em>(pure Python)</em> — the §4 formula; pack-size + multi-invoice pooling. Produces <code>unit_price</code>, <code>ext_price</code>, and an audit trail (<code>base</code>, <code>charges</code>, <code>divisor</code>, <code>contributing_invoices</code>).</li>
+      <li><strong>ledger</strong> (<code>ledger.json</code>) — per invoice: <code>invoice_id</code>, <code>file</code>, <code>total_units</code>, <code>remaining_units</code>, <code>allocations[]</code>. Each consuming row decrements; at <code>0</code> → <strong>move file to /processed</strong>.</li>
+      <li><strong>finalize</strong> — sum Ext Prices: <code>≤ $2k</code> → <code>PENDING</code> (persist to <code>pending.json</code>); <code>&gt; $2k</code> → <code>READY TO SEND</code> (merge carry-over first); <code>&gt; $5k</code> → split into two halves → two sheets.</li>
+      <li><strong>writer</strong> — fill <code>Unit Price</code> + <code>Ext PRICE</code>; write <code>Status / Source File / Match Method / Notes</code>; original preserved (write to a copy).</li>
+      <li><strong>run</strong> — CLI orchestrator for one pass.</li>
+    </ol>
+  </section>
+
+  <section>
+    <h2><span class="num">06</span>Persistent State</h2>
+    <div class="title">What survives between runs</div>
+    <ul>
+      <li><strong><code>ledger.json</code></strong> — per-invoice unit accounting.</li>
+      <li><strong><code>pending.json</code></strong> — carry-over for sub-$2k sheets. <strong>Persists across days</strong>; rows accumulate until the merged total crosses $2k, then finalize. Never auto-finalizes on a timer.</li>
+      <li><strong><code>/processed/</code></strong> — destination for fully-consumed source files. When every entry on the output sheet is accounted for, all referenced invoices have moved here and the current folder is left clean.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2><span class="num">07</span>Control Flow</h2>
+    <div class="title">One run</div>
+<pre><code>load ledger.json, pending.json
+ingest folder → [text docs], [needs_vision flagged]
+for each text doc: extract (LLM) → struct → (currency convert if needed)
+match each SMS row → source line(s)         → confident | NEEDS REVIEW
+price confident rows (Python)               → unit, ext, audit
+update ledger (decrement units; collect fully-consumed files)
+merge pending.json rows into this sheet
+total = Σ ext
+  if total ≤ 2000:  Status=PENDING; write rows to pending.json
+  elif total > 5000: split into two halves → two sheets; Status=READY
+  else:             Status=READY
+write output sheet(s); move fully-consumed files → /processed
+save ledger.json, pending.json</code></pre>
+  </section>
+
+  <section>
+    <h2><span class="num">08</span>Edge Cases</h2>
+    <div class="title">Real-world messiness</div>
+    <ul>
+      <li><strong>Non-USD invoice</strong> (Alibaba/T-Share CNY ball valve) → prompt for rate; pool across the two CNY invoices; divide by 140 pieces (14 packs × 10).</li>
+      <li><strong>Same part on multiple lines at different prices</strong> (3842168820 qty 14 and qty 2) → each line matches its own source line; ledger tracks separately.</li>
+      <li><strong>Partial consumption</strong> — invoice has more units than the sheet needs → stays in current folder with <code>remaining_units &gt; 0</code>.</li>
+      <li><strong>No confident match</strong> → blank price, <code>NEEDS REVIEW</code>, candidate guesses listed.</li>
+      <li><strong>Scanned PDF</strong> → flagged <code>needs_vision</code>, surfaced in Notes, not auto-priced.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2><span class="num">09</span>Tech &amp; Cost</h2>
+    <div class="title">Choices</div>
+    <div class="cols">
+      <div><strong>PDF text</strong><br><span class="muted">PyMuPDF (fitz) — validated on this folder</span></div>
+      <div><strong>LLM</strong><br><span class="muted">Claude API, claude-sonnet-4-6 default; structured outputs (strict JSON schema)</span></div>
+      <div><strong>Fuzzy match</strong><br><span class="muted">rapidfuzz</span></div>
+      <div><strong>Excel</strong><br><span class="muted">openpyxl</span></div>
+    </div>
+    <p style="margin-top:18px"><strong>Cost:</strong> ~$0.20–0.45 per run · roughly <strong>$8–26 / month</strong> at 1–2 runs/day.</p>
+  </section>
+
+  <section>
+    <h2><span class="num">10</span>Testing</h2>
+    <div class="title">How we verify</div>
+    <ul>
+      <li>Unit tests for <strong>price</strong> (formula, pack-size, pooling, markup) using the §4 worked examples as ground-truth fixtures.</li>
+      <li>Unit tests for <strong>ledger</strong> (decrement, fully-consumed → move, partial stays).</li>
+      <li>Unit tests for <strong>finalize</strong> ($2k hold, carry-over merge, $5k two-way split).</li>
+      <li><strong>match</strong> tests: part-no hits, description fallbacks, below-threshold → review.</li>
+      <li><strong>extract</strong> mocked with recorded JSON fixtures; a live smoke test runs against the real SMS-0938 folder and asserts computed prices equal the known sheet values.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2><span class="num">11</span>Open Assumptions</h2>
+    <div class="title">Called out, load-bearing</div>
+    <ul>
+      <li>The SMS sheet is the <strong>input list</strong> (we look up prices for its rows), not generated from the invoices.</li>
+      <li>v1 reads PDFs only; PNG/MSG are redundant and skipped. Vision fallback for scanned PDFs is a later increment.</li>
+    </ul>
+  </section>
+
+  <footer>Invoice → Excel Pricing Pipeline · Design Spec · 2026-06-22</footer>
+
+</div>
+</body>
+</html>
