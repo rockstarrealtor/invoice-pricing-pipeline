@@ -2,15 +2,22 @@ import argparse
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import re
+
 from invoice_pipeline.ingest import ingest_folder
 from invoice_pipeline.extract import extract_invoice
 from invoice_pipeline.currency import to_usd
 from invoice_pipeline.match import match_row
+from invoice_pipeline.assign import price_sms_item
 from invoice_pipeline.price import contribution_for, price_item
 from invoice_pipeline.ledger import Ledger
 from invoice_pipeline.finalize import finalize, PendingStore
 from invoice_pipeline.writer import read_sms_items, write_sheet
 from invoice_pipeline.models import PricedRow
+
+
+def _norm_part(s: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", (s or "").lower())
 
 
 @dataclass
@@ -43,11 +50,38 @@ def run_pipeline(sms_path, inbox, processed_dir, ledger_path, pending_path, out_
         invoices.append(inv)
 
     ledger = Ledger(ledger_path)
-    for idx, inv in enumerate(invoices):
-        ledger.register(f"{Path(inv.file).name}:{idx}", inv.file, inv.total_qty())
+    for inv in invoices:
+        ledger.register(inv.file, inv.file, inv.total_qty())
+
+    items = read_sms_items(sms_path)
+    # How many SMS rows share each normalized part (drives invoice assignment).
+    part_counts: dict[str, int] = {}
+    for it in items:
+        key = _norm_part(it.part_no)
+        if key:
+            part_counts[key] = part_counts.get(key, 0) + 1
+
+    def _flag(files):
+        cur = next((non_usd_files[f] for f in files if f in non_usd_files), None)
+        if cur is None:
+            return "PRICED", ""
+        return "REVIEW (CNY)", f"converted from {cur} @ 1 USD = 5.14; verify manually"
 
     rows: list[PricedRow] = []
-    for item in read_sms_items(sms_path):
+    for item in items:
+        n = part_counts.get(_norm_part(item.part_no), 0)
+        priced = price_sms_item(item, invoices, n) if n else None
+        if priced is not None:
+            ext = round(priced.unit_price * item.quantity, 2)
+            for file, units in priced.allocations:
+                ledger.allocate(file, units)
+            status, note = _flag(priced.source_files)
+            rows.append(PricedRow(item, priced.unit_price, ext, status, "part",
+                                  priced.source_files, notes=note,
+                                  audit=priced.audit))
+            continue
+
+        # Fallback: description match (single-product invoices), per-line price.
         m = match_row(item, invoices)
         if m.method == "none":
             note = "no confident match; candidates: " + " | ".join(m.candidates)
@@ -57,11 +91,8 @@ def run_pipeline(sms_path, inbox, processed_dir, ledger_path, pending_path, out_
         contrib = contribution_for(m.invoice, m.line)
         unit = price_item([contrib])
         ext = round(unit * item.quantity, 2)
-        idx = invoices.index(m.invoice)
-        ledger.allocate(f"{Path(m.invoice.file).name}:{idx}", m.line.qty)
-        cur = non_usd_files.get(m.invoice.file)
-        status = "PRICED" if cur is None else "REVIEW (CNY)"
-        note = "" if cur is None else f"converted from {cur} @ 1 USD = 5.14; verify manually"
+        ledger.allocate(m.invoice.file, m.line.qty)
+        status, note = _flag([m.invoice.file])
         rows.append(PricedRow(item, unit, ext, status, m.method,
                               [m.invoice.file], notes=note,
                               audit={"base": m.line.unit_price,
