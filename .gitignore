@@ -7,3 +7,6 @@ pending.json
 ~$*.xlsx
 .DS_Store
 out/
+# Batch data: vendor invoices contain customer PII / partial card numbers.
+# Never commit these. Share sample data (Data/SMS-0938-invoice) out of band.
+Data/
