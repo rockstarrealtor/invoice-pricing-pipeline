@@ -21,6 +21,13 @@ class LineItem:
     unit_price: float
     line_total: float
     pack_size: int = 1
+    # Every OTHER identifier seen on this line (buyer/customer item number,
+    # vendor SKU, catalog number, ...). Matching tries part_no and all of these.
+    alt_part_nos: list[str] = field(default_factory=list)
+
+    def part_keys(self) -> list[str]:
+        """All identifiers for this line, primary first (raw, un-normalized)."""
+        return [p for p in [self.part_no, *self.alt_part_nos] if p]
 
 
 @dataclass
@@ -59,8 +66,8 @@ class PricedRow:
     item: SMSItem
     unit_price: Optional[float]
     ext_price: Optional[float]
-    status: str                       # PRICED | NEEDS REVIEW
-    match_method: str                 # part | description | none
+    status: str                       # PRICED | REVIEW | NEEDS REVIEW
+    match_method: str                 # part | description | low_confidence | none
     source_files: list[str] = field(default_factory=list)
     notes: str = ""
     audit: dict = field(default_factory=dict)

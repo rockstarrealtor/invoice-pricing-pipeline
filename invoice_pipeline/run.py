@@ -7,7 +7,7 @@ import re
 from invoice_pipeline.ingest import ingest_folder
 from invoice_pipeline.extract import extract_invoice
 from invoice_pipeline.currency import to_usd
-from invoice_pipeline.match import match_row
+from invoice_pipeline.match import match_row, description_matches
 from invoice_pipeline.assign import price_sms_item
 from invoice_pipeline.price import contribution_for, price_item
 from invoice_pipeline.ledger import Ledger
@@ -81,10 +81,36 @@ def run_pipeline(sms_path, inbox, processed_dir, ledger_path, pending_path, out_
                                   audit=priced.audit))
             continue
 
-        # Fallback: description match (single-product invoices), per-line price.
+        # Fallback A: confident description match(es), assigned quantity- and
+        # consumption-aware. When several invoices share a description, pick the
+        # one whose shipped quantity is closest to this row and still has units
+        # left, then consume it -- so each invoice covers the units it actually
+        # billed instead of one invoice's unit price being reused across rows.
+        confident = description_matches(item, invoices)
+        if confident:
+            avail = [c for c in confident if ledger.remaining(c[0].file) > 0]
+            pool = avail or confident
+            inv_m, line_m, _ = min(
+                pool, key=lambda c: abs(c[1].qty * c[1].pack_size - item.quantity))
+            unit = price_item([contribution_for(inv_m, line_m)])
+            ext = round(unit * item.quantity, 2)
+            ledger.allocate(inv_m.file, line_m.qty)
+            status, note = _flag([inv_m.file])
+            if not avail:
+                # No unconsumed invoice left to cover these units -> flag it.
+                status = "REVIEW"
+                note = ("matching invoices already consumed by other rows; "
+                        "verify quantity coverage")
+            rows.append(PricedRow(item, unit, ext, status, "description",
+                                  [inv_m.file], notes=note,
+                                  audit={"base": line_m.unit_price,
+                                         "charges": inv_m.charges.total()}))
+            continue
+
+        # Fallback B: no confident match -> patch with the closest line + flag.
         m = match_row(item, invoices)
         if m.method == "none":
-            note = "no confident match; candidates: " + " | ".join(m.candidates)
+            note = "no candidate invoice line to patch from"
             rows.append(PricedRow(item, None, None, "NEEDS REVIEW", "none",
                                   [], notes=note))
             continue
@@ -93,6 +119,11 @@ def run_pipeline(sms_path, inbox, processed_dir, ledger_path, pending_path, out_
         ext = round(unit * item.quantity, 2)
         ledger.allocate(m.invoice.file, m.line.qty)
         status, note = _flag([m.invoice.file])
+        if m.method == "low_confidence":
+            # Patch with the closest value but flag it: highlighted for review.
+            status = "REVIEW"
+            note = (f"low-confidence match (score {m.score:.0f}); patched from "
+                    f"closest line; verify. candidates: " + " | ".join(m.candidates))
         rows.append(PricedRow(item, unit, ext, status, m.method,
                               [m.invoice.file], notes=note,
                               audit={"base": m.line.unit_price,

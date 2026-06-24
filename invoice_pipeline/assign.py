@@ -14,7 +14,7 @@ into `invoice.charges` by extraction, so `line_items` are products only.
 """
 from dataclasses import dataclass, field
 
-from invoice_pipeline.match import _norm
+from invoice_pipeline.match import _norm, part_matches
 from invoice_pipeline.models import ExtractedInvoice, SMSItem
 
 MARKUP = 1.08
@@ -29,12 +29,7 @@ class PartPricing:
 
 
 def _part_lines(inv: ExtractedInvoice, want: str):
-    out = []
-    for line in inv.line_items:
-        lp = _norm(line.part_no)
-        if lp and (lp == want or want in lp or lp in want):
-            out.append(line)
-    return out
+    return [line for line in inv.line_items if part_matches(line, want)]
 
 
 def _group(inv: ExtractedInvoice, want: str) -> dict:

@@ -24,6 +24,13 @@ forward across runs/days; sheets > $5k are split into two halves. Rows priced
 from a non-USD (e.g. CNY) invoice are flagged `REVIEW (CNY)` and highlighted
 yellow for manual verification (fixed rate: 1 USD = 5.14 CNY).
 
+Matching is part-number first, then a confident fuzzy-description match
+(`token_set_ratio` ≥ 80). When no confident match exists, the row is still
+**patched with the closest line** (ranked by `WRatio`, which handles terse
+vendor descriptions better) and flagged `REVIEW` + highlighted yellow so a human
+verifies the best-guess price rather than seeing a blank. Only rows with no
+candidate line at all are left blank as `NEEDS REVIEW`.
+
 ## Test
     pytest -q                                                  # unit tests (no API)
     ANTHROPIC_API_KEY=... pytest tests/test_smoke_sms0938.py   # live accuracy check

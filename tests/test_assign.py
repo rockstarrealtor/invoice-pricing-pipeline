@@ -57,6 +57,17 @@ def test_cross_invoice_pooling_for_one_sms_line():
     assert set(f for f, _ in p.allocations) == {"cny_a.pdf", "cny_b.pdf"}
 
 
+def test_matches_part_via_alternate_identifier():
+    # Buyer item number 2356279 lives in alt_part_nos; price must still resolve.
+    inv = _inv("jameco.pdf",
+               [LineItem("1294C SL005-JVP", "cable", 2, 66.455, 132.91,
+                         alt_part_nos=["2356279"])],
+               Charges(shipping=14.79, tax=11.44))
+    item = SMSItem(1, 2, "2356279", "4-Conductor cable")
+    p = price_sms_item(item, [inv], n_sms_lines_with_part=1)
+    assert p.unit_price == 85.94
+
+
 def test_returns_none_when_no_part_match():
     inv = _inv("x.pdf", [LineItem("ZZZ", "unrelated", 1, 1.0, 1.0)])
     item = SMSItem(1, 1, "ABC", "something else")
